@@ -1,0 +1,14 @@
+# Секреты и личные данные арендаторов: в git не попадают никогда
+.env
+.env.*
+data/
+Documents/
+*.db
+*.db-*
+*.xlsx
+*.xls
+*.docx
+*.pdf
+
+На удаление/
+node_modules/

@@ -1,0 +1,86 @@
+// Проверка сервера на отдельной временной базе. Запуск: npm test [-- папка]. Рабочую базу не трогает.
+// Все арендаторы и учётные записи ниже вымышленные.
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+const dir = process.argv[2] ?? fs.mkdtempSync(path.join(os.tmpdir(), 'kendala-')), port = 7702, base = `http://localhost:${port}`;
+const srv = spawn(process.execPath, ['server.js', `--port=${port}`, `--data=${dir}`], { cwd: path.join(import.meta.dirname, '..'), stdio: ['ignore', 'pipe', 'inherit'] });
+await new Promise(r => srv.stdout.once('data', r));
+const client = () => { let ck = ''; return async (m, u, b, h = {}) => { const r = await fetch(base + '/api' + u, { method: m, headers: { 'Content-Type': 'application/json', cookie: ck, ...h }, body: b && JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) ck = s.split(';')[0]; return { s: r.status, ...(await r.json()) }; }; };
+const day = n => { const d = new Date(Date.now() + n * 864e5); return d.toISOString().slice(0, 10); };
+let n = 0; const ok = (r, s, note) => { assert.equal(r.s, s, `${note}: ${JSON.stringify(r).slice(0, 200)}`); n++; return r; };
+try {
+  const a = client(), anon = client(), ed = client(), vw = client(), P = 'test-only-password';
+  ok(await anon('GET', '/data'), 401, 'без входа данных нет');
+  ok(await a('POST', '/setup', { login: 'test-admin', name: 'Тест Админ', password: 'short' }), 400, 'короткий пароль');
+  ok(await a('POST', '/setup', { login: 'test-admin', name: 'Тест Админ', password: P }), 200, 'первый админ');
+  ok(await anon('POST', '/setup', { login: 'x-admin', name: 'X', password: P }), 409, 'второй раз нельзя');
+  ok(await anon('POST', '/login', { login: 'test-admin', password: 'wrong-password' }), 401, 'неверный пароль');
+  ok(await a('POST', '/logout', {}, { origin: 'http://evil.example' }), 403, 'чужой сайт');
+  for (const [l, r, c] of [['test-editor', 'editor', ed], ['test-viewer', 'viewer', vw]]) { ok(await a('POST', '/users', { login: l, name: l, role: r, password: P }), 200, l); ok(await c('POST', '/login', { login: l, password: P }), 200, l); }
+  ok(await ed('GET', '/users'), 403, 'редактор не видит учётные записи'); ok(await ed('POST', '/users', {}), 403, 'и не создаёт');
+  ok(await vw('POST', '/tenants', { tenant: { name: 'X' } }), 403, 'просмотр не пишет');
+  const id = Object.fromEntries(ok(await ed('GET', '/data'), 200, 'данные').premises.map(p => [p.code, p.id])); assert.equal(Object.keys(id).length, 105); assert(id.A21 && id.B25 && id['101'] && id['110'] && !id.A22);
+  const C = (num, codes, s, e, steps) => ({ number: num, date_start: day(s), date_end: day(e), premises: codes.map(c => id[c]), pay_day: 5, vat_included: true, steps });
+  const add = (name, bin, c) => ed('POST', '/tenants', { tenant: { name, bin }, contract: c });
+  const t1 = ok(await add('ТОО «Пример Альфа»', '000000000001', C('T-1', ['7A', '7B'], -300, 400, [{ amount: 5000000 }, { date_from: day(-100), amount: 5500000.5 }])), 200, 'создание');
+  ok(await add('Дубль', '000000000001', null), 409, 'дубль БИН');
+  ok(await add('Конфликт', '', C('T-2', ['7A'], 0, 10, [{ amount: 1 }])), 409, 'занятое помещение');
+  assert(!(await ed('GET', '/data')).tenants.some(t => t.name === 'Конфликт'), 'частичной записи нет');
+  ok(await add('Даты', '', C('T-3', ['8A'], 10, 0, [{ amount: 1 }])), 400, 'конец раньше начала');
+  ok(await add('Без суммы', '', C('T-3', ['8A'], 0, 10, [{ amount: '' }])), 400, 'пустая сумма');
+  ok(await add('ТОО «Пример Бета»', '', C('T-4', ['A1', 'A2', 'B25'], -200, 40, [{ amount: 900000 }])), 200, 'истекает');
+  ok(await add('ИП <b>Гамма</b>', '', C('T-5', ['Мини-4'], -400, -12, [{ amount: 150000 }])), 200, 'истёк');
+  ok(await add('ТОО «Пример Дельта»', '', C('T-6', ['202C'], 20, 385, [{ amount: 2000000 }])), 200, 'будущий');
+  const t5 = ok(await add('ТОО «Пример Архив»', '', C('T-7', ['8A'], -100, 100, [{ amount: 3000000 }])), 200, 'для архива');
+  ok(await ed('POST', `/tenants/${t5.id}/archive`, { date: day(5), reason: '' }), 400, 'дата в будущем');
+  ok(await ed('POST', `/tenants/${t5.id}/archive`, { date: day(-1), reason: 'Переезд' }), 200, 'архив');
+  ok(await ed('POST', `/tenants/${t5.id}/contracts`, C('T-8', ['8A'], 0, 9, [{ amount: 1 }])), 409, 'договор архивному');
+  const d = ok(await vw('GET', '/data'), 200, 'просмотр читает'), c1 = d.contracts.find(c => c.number === 'T-1');
+  assert.equal(c1.steps[1].amount, 5500000.5); assert(d.contracts.find(c => c.number === 'T-7').terminated_at);
+  ok(await ed('PUT', `/contracts/${c1.id}`, C('T-1', ['7A'], -300, 400, c1.steps)), 200, 'изменение договора');
+  ok(await ed('PUT', `/premises/${id['7A']}`, { code: '7A', name: 'Основная площадь', floor: 7, block: 'A', category: 'main', area: 640.5 }), 200, 'помещение');
+  // целый этаж; половина блока B вместе с макси-офисом
+  const whole = ok(await add('ТОО «Пример Этаж»', '', C('T-9', ['6A', '6B'], -10, 700, [{ amount: 9000000 }])), 200, 'весь этаж');
+  ok(await ed('PUT', `/premises/${id['5B']}`, { code: '5B', name: 'Основная площадь', floor: 5, block: 'B', category: 'main', area: 600 }), 200, 'площадь');
+  const split = (code, parts) => ed('POST', `/premises/${id[code]}/split`, { parts });
+  ok(await vw('POST', `/premises/${id['5B']}/split`, {}), 403, 'просмотр не делит');
+  ok(await split('5B', [{ code: '5B-1' }]), 400, 'одна часть'); ok(await split('5B', [{ code: '5B-1' }, { code: '7A' }]), 409, 'чужой номер');
+  ok(await split('5B', [{ code: '5B-1', area: 400 }, { code: '5B-2', area: 300 }]), 400, 'сумма площадей');
+  ok(await split('5B', [{ code: '5B-1', area: 300 }, { code: '5B-2', area: 300 }]), 200, 'деление');
+  const fresh = async () => { const x = await ed('GET', '/data'); for (const p of x.premises) id[p.code] = p.id; return x; };
+  const linked = (x, num) => x.contracts.find(c => c.number === num).premises.map(i => x.premises.find(p => p.id === i).code).sort().join();
+  await fresh();
+  ok(await add('Старая', '', C('T-10', ['5B'], 0, 9, [{ amount: 1 }])), 400, 'разделённое целиком не сдать');
+  ok(await add('ТОО «Пример Половина»', '', C('T-11', ['5B-1', '201C'], -10, 500, [{ amount: 4000000 }])), 200, 'половина и макси-офис');
+  ok(await ed('POST', `/premises/${id['5B-2']}/merge`, {}), 409, 'сдана часть'); ok(await ed('POST', `/premises/${id['7A']}/merge`, {}), 400, 'не делили');
+  ok(await split('6B', [{ code: '6B-1' }, { code: '6B-2' }]), 200, 'деление занятого'); let x = await fresh();
+  assert.equal(linked(x, 'T-9'), '6A,6B-1,6B-2');
+  ok(await split('6B-1', [{ code: '6B-1a' }, { code: '6B-1b' }]), 200, 'вложенное'); await fresh();
+  ok(await ed('POST', `/premises/${id['6B-2']}/merge`, {}), 409, 'сначала вложенное');
+  ok(await ed('POST', `/premises/${id['6B-1a']}/merge`, {}), 200, 'объединение 1'); ok(await ed('POST', `/premises/${id['6B-1']}/merge`, {}), 200, 'объединение 2');
+  x = await fresh(); assert.equal(linked(x, 'T-9'), '6A,6B'); assert(whole.id);
+  ok(await split('8A', [{ code: '8A-1' }, { code: '8A-2' }]), 200, 'после архива'); assert.equal(linked(await fresh(), 'T-7'), '8A', 'история сохранена');
+  ok(await ed('POST', `/premises/${id['8A-1']}/merge`, {}), 200, 'обратно'); ok(await split('8A', [{ code: '8A-1' }, { code: '8A-3' }]), 200, 'повторно');
+  // размещение без договора
+  const seat = (t, codes) => ed('PUT', `/tenants/${t}/placement`, { premises: codes.map(c => id[c]) });
+  const s1 = ok(await add('ТОО «Без договора»', '', null), 200, 'без договора'), s2 = ok(await add('ТОО «Сосед»', '', null), 200, 'сосед');
+  ok(await seat(s1.id, ['9A', '9B']), 200, 'размещение'); ok(await seat(s2.id, ['9A']), 409, 'место занято'); ok(await seat(s2.id, ['7A']), 409, 'место по договору');
+  ok(await ed('POST', `/tenants/${s2.id}/contracts`, C('S-2', ['9A'], 0, 99, [{ amount: 1 }])), 409, 'договор на чужое место');
+  ok(await split('9B', [{ code: '9B-1' }, { code: '9B-2' }]), 200, 'деление размещённого'); await fresh();
+  const seats = async t => { const x = await fresh(); return x.placements.filter(p => p.tenant_id === t).map(p => x.premises.find(q => q.id === p.premise_id).code).sort().join(); };
+  assert.equal(await seats(s1.id), '9A,9B-1,9B-2'); ok(await ed('POST', `/premises/${id['9B-1']}/merge`, {}), 200, 'объединение размещённого'); assert.equal(await seats(s1.id), '9A,9B');
+  ok(await split('9B', [{ code: '9B-1' }, { code: '9B-2' }]), 200, 'снова'); await fresh(); ok(await seat(s1.id, ['9A', '9B-1']), 200, 'половина');
+  ok(await ed('POST', `/premises/${id['9B-1']}/merge`, {}), 409, 'части заняты по-разному');
+  ok(await ed('POST', `/tenants/${s1.id}/contracts`, C('S-1', ['9A'], 0, 99, [{ amount: 1 }])), 200, 'договор на своё место'); assert.equal(await seats(s1.id), '9B-1');
+  ok(await ed('POST', `/tenants/${s1.id}/archive`, { date: day(0) }), 200, 'в архив'); ok(await seat(s2.id, ['9A', '9B-1']), 200, 'место освободилось');
+  ok(await ed('POST', `/tenants/${s1.id}/restore`, {}), 200, 'возврат'); assert.equal(await seats(s1.id), '');
+  const us = ok(await a('GET', '/users'), 200, 'список').users, u = l => us.find(x => x.login === l);
+  ok(await a('DELETE', `/users/${u('test-admin').id}`), 409, 'себя удалить нельзя');
+  ok(await a('PUT', `/users/${u('test-admin').id}`, { ...u('test-admin'), role: 'viewer' }), 409, 'единственный админ');
+  ok(await a('DELETE', `/users/${u('test-viewer').id}`), 200, 'удаление'); ok(await vw('GET', '/data'), 401, 'сеанс удалённого закрыт');
+  for (let i = 0; i < 8; i++) await anon('POST', '/login', { login: 'brute', password: 'wrong-password' });
+  ok(await anon('POST', '/login', { login: 'brute', password: 'wrong-password' }), 429, 'защита от перебора');
+  assert(fs.readdirSync(path.join(dir, 'backups')).length === 1, 'резервная копия');
+  console.log(`Все проверки пройдены: ${n}. t1=${t1.id}`);
+} finally { srv.kill(); }
