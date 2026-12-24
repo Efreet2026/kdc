@@ -2,9 +2,9 @@
 // Все арендаторы и учётные записи ниже вымышленные.
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
-import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import http from 'node:http'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 const dir = process.argv[2] ?? fs.mkdtempSync(path.join(os.tmpdir(), 'kendala-')), port = 7702, base = `http://localhost:${port}`;
-const srv = spawn(process.execPath, ['server.js', `--port=${port}`, `--data=${dir}`], { cwd: path.join(import.meta.dirname, '..'), stdio: ['ignore', 'pipe', 'inherit'] });
+const srv = spawn(process.execPath, ['server.js', `--port=${port}`, `--data=${dir}`, '--public=https://kd-test:8443', `--backups=${path.join(dir, 'copies')}`], { cwd: path.join(import.meta.dirname, '..'), stdio: ['ignore', 'pipe', 'inherit'] });
 await new Promise(r => srv.stdout.once('data', r));
 const client = () => { let ck = ''; return async (m, u, b, h = {}) => { const r = await fetch(base + '/api' + u, { method: m, headers: { 'Content-Type': 'application/json', cookie: ck, ...h }, body: b && JSON.stringify(b) }); const s = r.headers.get('set-cookie'); if (s) ck = s.split(';')[0]; return { s: r.status, ...(await r.json()) }; }; };
 const day = n => { const d = new Date(Date.now() + n * 864e5); return d.toISOString().slice(0, 10); };
@@ -75,12 +75,57 @@ try {
   ok(await ed('POST', `/tenants/${s1.id}/contracts`, C('S-1', ['9A'], 0, 99, [{ amount: 1 }])), 200, 'договор на своё место'); assert.equal(await seats(s1.id), '9B-1');
   ok(await ed('POST', `/tenants/${s1.id}/archive`, { date: day(0) }), 200, 'в архив'); ok(await seat(s2.id, ['9A', '9B-1']), 200, 'место освободилось');
   ok(await ed('POST', `/tenants/${s1.id}/restore`, {}), 200, 'возврат'); assert.equal(await seats(s1.id), '');
+  // основной договор, дополнительный (расширение) и доп. соглашение (уменьшение)
+  const m = ok(await add('ТОО «Пример Рост»', '', C('G-1', ['A10', 'A11'], -900, 300, [{ amount: 200 }, { date_from: day(-100), amount: 250 }])), 200, 'основной');
+  const con = async n => (await fresh()).contracts.find(c => c.number === n), g1 = await con('G-1');
+  const extra = (num, code, main) => ed('POST', `/tenants/${m.id}/contracts`, { ...C(num, [code], -400, 300, [{ amount: 100 }]), main_id: main });
+  ok(await extra('G-2', 'A12', g1.id), 200, 'дополнительный'); const g2 = await con('G-2'); assert.equal(g2.main_id, g1.id);
+  ok(await extra('G-3', 'A13', g2.id), 400, 'дополнительный к дополнительному'); ok(await extra('G-3', 'A13', c1.id), 400, 'чужой основной');
+  const am = (c, num, from, codes, more) => ed('POST', `/contracts/${c}/amendments`, { number: num, date_from: day(from), premises: codes.map(x => id[x]), ...more });
+  ok(await am(g1.id, 'Д-0', -901, ['A10']), 400, 'раньше договора'); ok(await am(g1.id, 'Д-0', 301, ['A10']), 400, 'после окончания');
+  ok(await am(g1.id, 'Д-1', -50, ['A10'], { amount: 150 }), 200, 'уменьшение'); ok(await am(g1.id, 'Д-1б', -50, ['A10']), 400, 'та же дата');
+  ok(await add('ТОО «Пример Раньше»', '', C('H-0', ['A11'], -200, 5, [{ amount: 1 }])), 409, 'в прошлом занято');
+  ok(await add('ТОО «Пример Сменил»', '', C('H-1', ['A11'], -50, 90, [{ amount: 1 }])), 200, 'освободившееся сдано');
+  ok(await am(g1.id, 'Д-2', 10, ['A10', 'A11']), 409, 'вернуть занятое нельзя'); ok(await am(g1.id, 'Д-2', 10, ['A10', 'A14'], { date_end: day(500) }), 200, 'расширение и продление');
+  ok(await add('Продление', '', C('H-2', ['A14'], 400, 450, [{ amount: 1 }])), 409, 'продлённый срок учтён');
+  const d1 = (await con('G-1')).amendments[0]; ok(await ed('DELETE', `/amendments/${d1.id}`), 409, 'без уменьшения будет пересечение');
+  ok(await split('A14', [{ code: 'A14-1' }, { code: 'A14-2' }]), 200, 'деление по соглашению'); assert.equal((await con('G-1')).amendments[1].premises.length, 3);
+  ok(await ed('POST', `/premises/${id['A14-1']}/merge`, {}), 200, 'объединение по соглашению'); assert.equal((await con('G-1')).amendments[1].premises.length, 2);
+  ok(await seat(s2.id, ['9A', '9B-1']), 200, 'размещение остаётся'); ok(await ed('POST', `/tenants/${s2.id}/contracts`, C('OLD', ['9A'], -900, -800, [{ amount: 1 }])), 200, 'старый договор'); assert.equal(await seats(s2.id), '9A,9B-1', 'размещение цело');
+  ok(await ed('POST', `/contracts/${g1.id}/terminate`, { date: day(0), with_additional: true }), 200, 'расторжение вместе'); assert((await con('G-2')).terminated_at);
+  ok(await am(g1.id, 'Д-9', 20, ['A10']), 409, 'расторгнутый не меняется');
+  // парковка
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+  const { cookie } = await (async () => { const r = await fetch(base + '/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: 'test-editor', password: P }) }); return { cookie: r.headers.get('set-cookie').split(';')[0] }; })();
+  const up = async (body, ck = cookie) => { const r = await fetch(base + '/api/parking/plan', { method: 'POST', headers: { cookie: ck }, body }); return { s: r.status, ...(await r.json()) }; };
+  ok(await up(png, ''), 401, 'план без входа'); ok(await up(Buffer.from('<svg onload=1>')), 400, 'не картинка'); ok(await up(png), 200, 'план');
+  const got = await fetch(base + '/api/parking/plan', { headers: { cookie } }); assert.match(got.headers.get('content-type'), /^image\/png/); assert(Buffer.from(await got.arrayBuffer()).equals(png)); assert.equal((await fetch(base + '/api/parking/plan')).status, 401);
+  ok(await ed('PUT', '/parking/legend', { x: .5, y: .1, w: 3, h: .2 }), 400, 'список вне плана'); ok(await vw('PUT', '/parking/legend', { off: true }), 403, 'просмотр список не двигает'); ok(await ed('PUT', '/parking/legend', { x: .5, y: .1, w: .3, h: .2 }), 200, 'список на плане');
+  ok(await ed('PUT', '/parking/date_box', { x: .1, y: .1, w: .1, h: .02 }), 200, 'дата на плане'); ok(await vw('PUT', '/parking/date_box', { off: true }), 403, 'просмотр дату не двигает');
+  ok(await up(png), 200, 'новый план'); assert.equal((await fresh()).plan.date_box.y, .1, 'дата переходит на новый план'); assert.equal((await fresh()).plan.legend.x, .5, 'список переходит на новый план');
+  const spot = async (code, more) => ok(await ed('POST', '/parking/spots', { code, x: .1, y: .1, w: .02, h: .02, ...more }), 200, 'место').id, [p1, p2, p3] = [await spot('П1'), await spot('П2'), await spot('П3')];
+  ok(await ed('POST', '/parking/spots', { code: 'П1', x: 0, y: 0, w: .1, h: .1 }), 409, 'номер занят'); ok(await ed('PUT', `/parking/spots/${p1}`, { code: 'П1', x: 2, y: 0, w: .1, h: .1 }), 400, 'вне плана');
+  ok(await vw('PUT', '/parking/assign', { ids: [p1], kind: 'free' }), 403, 'просмотр не назначает'); ok(await ed('PUT', '/parking/assign', { ids: [p1], kind: 'tenant' }), 400, 'без арендатора');
+  ok(await ed('PUT', '/parking/assign', { ids: [p1, p2], kind: 'tenant', tenant_id: t1.id }), 200, 'два места'); ok(await ed('PUT', '/parking/assign', { ids: [p3, p2], opened: p3, kind: 'tenant', holder: 'Чужой' }), 409, 'чужое место');
+  ok(await ed('PUT', '/parking/assign', { ids: [p2], opened: p2, kind: 'tenant', holder: 'Нет в списке' }), 200, 'передача'); ok(await ed('DELETE', `/parking/spots/${p2}`), 409, 'занятое не удалить'); ok(await ed('DELETE', `/parking/spots/${p3}`), 200, 'удаление места');
+  const r1 = await spot('П9', { route: 1 }); assert.equal((await fresh()).parking.find(s => s.id === r1).route, 1); assert.equal((await fresh()).parking.find(s => s.id === p1).route, 2);
+  ok(await ed('PUT', `/parking/spots/${r1}`, { code: 'П9', x: .1, y: .1, w: .1, h: .1, route: 7 }), 400, 'нет такого правила'); ok(await ed('PUT', '/parking/gates', { gate: 5, x: .1, y: .1 }), 400, 'КПП не расставлены');
+  const p4 = await spot('П4'); ok(await ed('PUT', '/parking/assign', { ids: [p4], opened: p4, kind: 'guest' }), 200, 'гостевое'); ok(await ed('PUT', '/parking/assign', { ids: [p4], kind: 'tenant', tenant_id: t1.id }), 409, 'гостевое случайно не забрать');
+  ok(await ed('POST', `/tenants/${t1.id}/archive`, { date: day(0) }), 200, 'архив с парковкой'); const pk = (await fresh()).parking; assert.equal(pk.find(s => s.id === p1).kind, 'free'); assert.equal(pk.find(s => s.id === p2).holder, 'Нет в списке');
   const us = ok(await a('GET', '/users'), 200, 'список').users, u = l => us.find(x => x.login === l);
   ok(await a('DELETE', `/users/${u('test-admin').id}`), 409, 'себя удалить нельзя');
   ok(await a('PUT', `/users/${u('test-admin').id}`, { ...u('test-admin'), role: 'viewer' }), 409, 'единственный админ');
   ok(await a('DELETE', `/users/${u('test-viewer').id}`), 200, 'удаление'); ok(await vw('GET', '/data'), 401, 'сеанс удалённого закрыт');
+  // вход через HTTPS-посредника
+  const via = (m, u, b, h = {}) => new Promise((res, rej) => { const r = http.request({ host: '127.0.0.1', port, method: m, path: '/api' + u, headers: { host: 'kd-test:8443', 'x-forwarded-for': '192.0.2.7', 'content-type': 'application/json', ...h } }, x => { let t = ''; x.on('data', c => t += c).on('end', () => res({ s: x.statusCode, ck: x.headers['set-cookie']?.[0], ...JSON.parse(t) })); }); r.on('error', rej); r.end(b && JSON.stringify(b)); });
+  const cred = { login: 'test-admin', password: P }, https = { origin: 'https://kd-test:8443' };
+  const v = ok(await via('POST', '/login', cred, https), 200, 'вход через HTTPS'); assert.match(v.ck, /; Secure$/); ok(await via('GET', '/data', null, { cookie: v.ck.split(';')[0] }), 200, 'данные через HTTPS');
+  ok(await via('POST', '/login', cred, { origin: 'http://kd-test:8443' }), 403, 'адрес без шифрования'); ok(await via('POST', '/login', cred, { origin: 'https://evil.example' }), 403, 'чужой сайт через HTTPS'); ok(await via('GET', '/session', null, { host: 'evil.example' }), 403, 'чужое имя');
+  ok(await via('POST', '/setup', cred, https), 403, 'администратора по сети не создать');
+  for (let i = 0; i < 8; i++) await via('POST', '/login', { login: 'net', password: 'wrong-password' }, { ...https, 'x-forwarded-for': `198.51.100.${i}, 192.0.2.7` });
+  ok(await via('POST', '/login', { login: 'net', password: 'x' }, https), 429, 'подбор с одного компьютера'); ok(await via('POST', '/login', { login: 'net', password: 'x' }, { ...https, 'x-forwarded-for': '192.0.2.8' }), 401, 'другой компьютер не заблокирован');
   for (let i = 0; i < 8; i++) await anon('POST', '/login', { login: 'brute', password: 'wrong-password' });
   ok(await anon('POST', '/login', { login: 'brute', password: 'wrong-password' }), 429, 'защита от перебора');
-  assert(fs.readdirSync(path.join(dir, 'backups')).length === 1, 'резервная копия');
+  assert(fs.readdirSync(path.join(dir, 'copies')).filter(f => f.endsWith('.db')).length === 1, 'резервная копия');
   console.log(`Все проверки пройдены: ${n}. t1=${t1.id}`);
 } finally { srv.kill(); }

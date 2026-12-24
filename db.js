@@ -38,6 +38,22 @@ CREATE TABLE IF NOT EXISTS placements(
   tenant_id INTEGER NOT NULL REFERENCES tenants(id), premise_id INTEGER NOT NULL REFERENCES premises(id),
   PRIMARY KEY(tenant_id, premise_id));
 CREATE TABLE IF NOT EXISTS zone_contacts(category TEXT PRIMARY KEY, text TEXT NOT NULL);
+-- Доп. соглашения: с date_from у договора новый полный перечень площадей и, если указаны, новые плата и срок.
+CREATE TABLE IF NOT EXISTS amendments(
+  id INTEGER PRIMARY KEY, contract_id INTEGER NOT NULL REFERENCES contracts(id), number TEXT NOT NULL,
+  date_signed TEXT, date_from TEXT NOT NULL, date_end TEXT, amount REAL, note TEXT NOT NULL DEFAULT '',
+  UNIQUE(contract_id, date_from));
+CREATE TABLE IF NOT EXISTS amendment_premises(
+  amendment_id INTEGER NOT NULL REFERENCES amendments(id) ON DELETE CASCADE, premise_id INTEGER NOT NULL REFERENCES premises(id),
+  PRIMARY KEY(amendment_id, premise_id));
+-- Парковка. x, y, w, h – доли ширины и высоты плана. holder – компания, которой нет в списке арендаторов.
+CREATE TABLE IF NOT EXISTS parking_spots(
+  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, kind TEXT NOT NULL DEFAULT 'unset',
+  tenant_id INTEGER REFERENCES tenants(id), holder TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '',
+  x REAL NOT NULL, y REAL NOT NULL, w REAL NOT NULL, h REAL NOT NULL);
+-- Действует последний загруженный план, файлы прежних остаются в data/plans.
+CREATE TABLE IF NOT EXISTS parking_plans(
+  id INTEGER PRIMARY KEY, file TEXT NOT NULL, type TEXT NOT NULL, uploaded_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(
   id INTEGER PRIMARY KEY, at TEXT NOT NULL, user_name TEXT NOT NULL, action TEXT NOT NULL);
 `;
@@ -62,6 +78,17 @@ export function openDb(dir) {
   const db = new DatabaseSync(path.join(dir, 'kendala.db'));
   db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000;');
   db.exec(SCHEMA);
+  // Дополнительный договор ссылается на основной.
+  if (!db.prepare('PRAGMA table_info(contracts)').all().some(c => c.name === 'main_id'))
+    db.exec('ALTER TABLE contracts ADD COLUMN main_id INTEGER REFERENCES contracts(id)');
+  // Рамка на плане парковки, где сайт рисует живой список мест поверх напечатанного: JSON {x,y,w,h} или пусто.
+  if (!db.prepare('PRAGMA table_info(parking_plans)').all().some(c => c.name === 'legend')) db.exec('ALTER TABLE parking_plans ADD COLUMN legend TEXT');
+  // Такая же рамка для даты: сайт ставит в неё текущую поверх напечатанной.
+  if (!db.prepare('PRAGMA table_info(parking_plans)').all().some(c => c.name === 'date_box')) db.exec('ALTER TABLE parking_plans ADD COLUMN date_box TEXT');
+  // Правило проезда места: 1 – въезд через КПП №5, 2 – въезд через КПП №6 (выезды описаны в app.js, ROUTES).
+  if (!db.prepare('PRAGMA table_info(parking_spots)').all().some(c => c.name === 'route')) db.exec('ALTER TABLE parking_spots ADD COLUMN route INTEGER NOT NULL DEFAULT 2');
+  // Где на плане стоят КПП: JSON { номер: { x, y, w, h – отметка, lx, ly, lw – место подписи относительно отметки, up – подпись растёт вверх } }.
+  if (!db.prepare('PRAGMA table_info(parking_plans)').all().some(c => c.name === 'gates')) db.exec('ALTER TABLE parking_plans ADD COLUMN gates TEXT');
   // Деление площадей: части ссылаются на исходное помещение, оно скрывается (retired), но остаётся в истории.
   if (!db.prepare('PRAGMA table_info(premises)').all().some(c => c.name === 'retired')) tx(db, () => {
     db.exec('ALTER TABLE premises ADD COLUMN parent_id INTEGER REFERENCES premises(id)');
@@ -77,10 +104,11 @@ export function tx(db, fn) {
   catch (e) { db.exec('ROLLBACK'); throw e; }
 }
 
-// Одна копия в день, в data/backups.
-export function backup(db, dir, day) {
-  const folder = path.join(dir, 'backups');
+// Одна копия базы в день и все файлы планов парковки.
+export function backup(db, dir, folder, day) {
   fs.mkdirSync(folder, { recursive: true });
   const file = path.join(folder, `kendala-${day}.db`);
   if (!fs.existsSync(file)) db.prepare('VACUUM INTO ?').run(file);
+  const plans = path.join(dir, 'plans');
+  if (fs.existsSync(plans)) fs.cpSync(plans, path.join(folder, 'plans'), { recursive: true, force: false }); // прежние копии не перезаписываем
 }

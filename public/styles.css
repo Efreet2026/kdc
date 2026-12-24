@@ -83,11 +83,41 @@ td .sub{display:block;color:var(--mute);font-size:13px}
 .two{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:20px;align-items:start}
 .notice{background:#fff5dc;border-left:4px solid var(--amber);padding:12px 16px;margin-bottom:20px}
 
+.contract{padding:14px 0;border-top:1px solid var(--line)}
+.contract>.bar{margin:0 0 10px} .contract h3{flex:1} .contract h3 .hint{margin-left:10px;font-weight:400}
+.contract.extra{margin-left:20px;padding-left:16px;border-left:3px solid var(--line)}
+.amend{margin-top:12px;padding:8px 12px;background:var(--stone);font-size:14px}
+.links{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px}
+.st.done::before{background:var(--mute)}
+
+/* Парковка: цвета гостевых, служебных и свободных мест как на бумажной схеме */
+.park{display:grid;grid-template-columns:minmax(0,2fr) minmax(320px,1fr);gap:24px;align-items:start}
+.plan{position:relative;background:#fff;border-top:4px solid var(--olive)}
+.plan svg{display:block;width:100%;height:min(74vh,760px);cursor:grab;touch-action:none;user-select:none}
+.plan svg:active{cursor:grabbing}
+.zoom{position:absolute;bottom:10px;right:10px;display:flex;gap:6px} .zoom .btn{padding:6px 13px}
+.spot{cursor:pointer} .arrange .spot{cursor:move} .arrange .grip{cursor:nwse-resize}
+.spot rect{stroke:var(--olive-deep);stroke-width:1;vector-effect:non-scaling-stroke}
+.spot text{text-anchor:middle;dominant-baseline:central;font-family:var(--head);fill:var(--ink);pointer-events:none}
+.spot:hover rect{stroke-width:2.5} .spot.dim rect{fill:#f7f8f5;stroke:var(--line)} .spot.dim text{fill:#8b9184} .spot.on rect{stroke:var(--ink);stroke-width:3.5} .spot .grip{fill:var(--ink)}
+.spot-tenant{fill:#cdd4b0;background:#cdd4b0} .spot-guest{fill:#ffe94a;background:#ffe94a} .spot-admin{fill:#d0d2d3;background:#d0d2d3} .spot-free{fill:#ff9a2e;background:#ff9a2e}
+.spot-disabled{fill:#a9cbe0;background:#a9cbe0} .spot-charge{fill:#8fd6a8;background:#8fd6a8} .spot-unset{fill:#f3b6ad;background:#f3b6ad}
+.livelist{background:#fff;height:100%;overflow:hidden;line-height:1.25;color:#000}
+.livelist .row{display:grid;grid-template-columns:2em 2.2em minmax(0,1.1fr) minmax(0,1.25fr);gap:.6em;padding:.2em .3em;align-items:start;cursor:pointer}
+.livelist .row:hover,.livelist .row.sel{background:var(--stone)} .livelist i{height:1.1em;border:1px solid #000}
+.arrange .livelist{outline:.15em dashed var(--blue);outline-offset:-.15em} .arrange .livelist .row{cursor:move} .gate{pointer-events:none} .gate text{font-family:"Segoe UI",sans-serif;font-weight:600;fill:#fff;dominant-baseline:central}
+.gatemark{fill:rgb(61 113 134/.25);stroke:var(--blue);stroke-width:2;vector-effect:non-scaling-stroke} .gatename{font-weight:600;fill:var(--blue);text-anchor:middle;dominant-baseline:central} #gates [data-box]{cursor:move}
+.datebox{fill:#fff} .arrange .datebox{stroke:var(--blue);stroke-width:2;stroke-dasharray:6 4;vector-effect:non-scaling-stroke} .arrange [data-box=date_box]{cursor:move}
+.plandate{font-family:"Times New Roman",serif;dominant-baseline:central;text-decoration:underline;pointer-events:none} #live .grip{fill:var(--ink);cursor:nwse-resize}
+.kind i{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-1px}
+tr.sel{background:var(--stone)} label.btn:focus-visible{outline:3px solid var(--blue)}
+
 /* Формы */
 form .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px 18px}
 label.f{display:block;font-size:14px} label.f.wide{grid-column:1/-1}
 .f input,.f select,.f textarea,.search{width:100%;margin-top:4px;background:#fff;border:1px solid #9aa191;border-radius:3px;padding:8px 10px;min-height:40px}
 .search{width:300px;margin:0}
+.year select{margin-left:6px;background:#fff;border:1px solid #9aa191;border-radius:3px;padding:6px 10px}
 .check{display:flex;gap:8px;align-items:center;padding:4px 0}
 .check input{width:17px;height:17px;accent-color:var(--olive);flex:none}
 fieldset{border:0;padding:0;margin:20px 0 0;min-width:0} legend{font:600 16px var(--head);padding:0;margin-bottom:8px}
@@ -111,7 +141,7 @@ dialog h2{margin-bottom:16px}
 .gate form{align-self:center;padding:40px;width:min(440px,100%);margin:auto}
 .gate label.f{margin-top:16px} .gate h1+p{margin-top:8px;color:var(--mute)}
 
-@media(max-width:1080px){.split,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:1080px){.split,.two,.park{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:640px){main{padding:16px}.top{padding:10px 16px;gap:10px}.top nav a{padding:8px}.tower{grid-template-columns:22px 1fr 1fr .9fr;gap:0 3px}
  .sky{padding-left:8px}.sky .blockname{margin-left:-8px}.blockname{font-size:15px;padding-inline:4px}.sky b{font-size:19px}.cell{padding:4px}.wins{gap:1px}.w{min-width:1px}.gate{grid-template-columns:1fr;grid-template-rows:150px 1fr}.gate .mark svg{width:120px}.search{width:100%}}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
